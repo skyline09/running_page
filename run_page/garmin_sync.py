@@ -680,15 +680,18 @@ if __name__ == "__main__":
     )
     loop.run_until_complete(future)
     new_ids, id2title = future.result()
-    # fit may contain gpx(maybe upload by user)
-    if file_type == "fit":
+    if new_ids:
+        # fit may contain gpx(maybe upload by user)
+        if file_type == "fit":
+            make_activities_file(
+                SQL_FILE,
+                FOLDER_DICT["gpx"],
+                JSON_FILE,
+                file_suffix="gpx",
+                activity_title_dict=id2title,
+            )
         make_activities_file(
-            SQL_FILE,
-            FOLDER_DICT["gpx"],
-            JSON_FILE,
-            file_suffix="gpx",
-            activity_title_dict=id2title,
+            SQL_FILE, folder, JSON_FILE, file_suffix=file_type, activity_title_dict=id2title
         )
-    make_activities_file(
-        SQL_FILE, folder, JSON_FILE, file_suffix=file_type, activity_title_dict=id2title
-    )
+    else:
+        print("No new activities, skipping database/JSON rebuild.")
