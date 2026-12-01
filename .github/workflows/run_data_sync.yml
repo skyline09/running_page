@@ -2,8 +2,9 @@ name: Run Data Sync
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '0 0 * * *'
+  # Daily Garmin sync moved to GCP VM cron with persistent token rotation.
+  # schedule:
+  #   - cron: '0 0 * * *'
   push:
     branches:
       - master
@@ -27,7 +28,7 @@ on:
 
 env:
   # please change to your own config.
-  RUN_TYPE: garmin # support strava_web/strava/nike/garmin/coros/garmin_cn/garmin_sync_cn_global/keep/only_gpx/only_fit/nike_to_strava/strava_to_garmin/tcx_to_garmin/strava_to_garmin_cn/garmin_to_strava/garmin_to_strava_cn/oppo/intervals_icu/db_updater, Please change the 'pass' it to your own
+  RUN_TYPE: pass # daily sync runs via GCP VM cron; original: garmin # support strava_web/strava/nike/garmin/coros/garmin_cn/garmin_sync_cn_global/keep/only_gpx/only_fit/nike_to_strava/strava_to_garmin/tcx_to_garmin/strava_to_garmin_cn/garmin_to_strava/garmin_to_strava_cn/oppo/intervals_icu/db_updater, Please change the 'pass' it to your own
   ATHLETE: skyline09
   TITLE: skyline09 Running
   MIN_GRID_DISTANCE: 10 # change min distance here

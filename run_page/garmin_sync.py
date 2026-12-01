@@ -69,6 +69,7 @@ class Garmin:
         is_only_running=False,
         email=None,
         password=None,
+        tokenstore_path=None,
     ):
         """
         Init module
@@ -86,15 +87,26 @@ class Garmin:
         self.activity_url = self.URL_DICT.get("ACTIVITY_URL")
         self.email = email
         self.password = password
+        self._tokenstore_path = tokenstore_path
 
         domain = "garmin.cn" if self.auth_domain == "CN" else "garmin.com"
         self.gc_client = GarminClient(domain=domain) if GarminClient else None
 
         authenticated = False
 
-        # 1. Try loading from secret_string
-        if secret_string and self.gc_client:
-            tokenstore = self._parse_tokenstore(secret_string)
+        # 1. Try loading from tokenstore file or secret_string
+        raw_token = None
+        if self._tokenstore_path and os.path.exists(self._tokenstore_path):
+            try:
+                with open(self._tokenstore_path, "r", encoding="utf-8") as f:
+                    raw_token = f.read().strip() or None
+            except Exception as e:
+                logger.warning(f"Could not read tokenstore file {self._tokenstore_path}: {e}")
+        if not raw_token and secret_string:
+            raw_token = secret_string
+
+        if raw_token and self.gc_client:
+            tokenstore = self._parse_tokenstore(raw_token)
             if tokenstore:
                 try:
                     self.gc_client.loads(tokenstore)
@@ -103,9 +115,12 @@ class Garmin:
                             logger.info("Garmin token expires soon, refreshing via DI refresh token...")
                             try:
                                 self.gc_client._refresh_di_token()
+                                self._save_tokenstore()
+                                authenticated = True
                             except Exception as e:
                                 logger.warning(f"Proactive DI refresh failed: {e}")
-                        authenticated = True
+                        else:
+                            authenticated = True
                 except Exception as e:
                     logger.warning(f"Could not load tokenstore into GarminClient: {e}")
 
@@ -114,6 +129,7 @@ class Garmin:
             logger.info("Attempting Garmin login with email and password...")
             try:
                 self.gc_client.login(self.email, self.password)
+                self._save_tokenstore()
                 authenticated = True
                 logger.info("Garmin login succeeded!")
             except Exception as e:
@@ -121,7 +137,7 @@ class Garmin:
 
         # 3. Garth fallback (e.g. for legacy CN or legacy tokens)
         auth_header = ""
-        if self.gc_client and self.gc_client.di_token:
+        if authenticated and self.gc_client and self.gc_client.di_token:
             auth_header = f"Bearer {self.gc_client.di_token}"
         elif secret_string and garth:
             try:
@@ -179,7 +195,23 @@ class Garmin:
             pass
         return None
 
-    def _refresh_auth(self):
+    def _save_tokenstore(self):
+        if not self._tokenstore_path or not (self.gc_client and self.gc_client.di_token):
+            return
+        parent = os.path.dirname(os.path.abspath(self._tokenstore_path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        tmp_path = f"{self._tokenstore_path}.tmp"
+        payload = self.gc_client.dumps().encode("utf-8")
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as tf:
+            tf.write(payload)
+        os.replace(tmp_path, self._tokenstore_path)
+
+    def _refresh_auth(self, failed_auth_header=None):
+        if failed_auth_header and self.headers.get("Authorization") != failed_auth_header:
+            return True
+
         refreshed = False
         if self.gc_client and self.gc_client.di_refresh_token:
             try:
@@ -200,6 +232,7 @@ class Garmin:
                 logger.error(f"Full relogin failed: {e}")
 
         if refreshed and self.gc_client and self.gc_client.di_token:
+            self._save_tokenstore()
             self.headers["Authorization"] = f"Bearer {self.gc_client.di_token}"
             return True
 
@@ -209,11 +242,12 @@ class Garmin:
         """
         Fetch and return data
         """
+        failed_auth_header = self.headers.get("Authorization")
         try:
             response = await self.req.get(url, headers=self.headers)
             if response.status_code == 401 and not retrying:
                 logger.info("fetch_data got 401 Unauthorized, refreshing auth...")
-                self._refresh_auth()
+                self._refresh_auth(failed_auth_header)
                 return await self.fetch_data(url, retrying=True)
             if response.status_code == 429:
                 raise GarminConnectTooManyRequestsError("Too many requests")
@@ -224,7 +258,7 @@ class Garmin:
             if not retrying:
                 logger.debug("Exception during fetch_data, attempting token refresh: %s", err)
                 try:
-                    self._refresh_auth()
+                    self._refresh_auth(failed_auth_header)
                     return await self.fetch_data(url, retrying=True)
                 except Exception:
                     pass
@@ -252,11 +286,12 @@ class Garmin:
         if file_type == "fit":
             url = f"{self.modern_url}/download-service/files/activity/{activity_id}"
         logger.info(f"Download activity from {url}")
+        failed_auth_header = self.headers.get("Authorization")
         try:
             response = await self.req.get(url, headers=self.headers)
             if response.status_code == 401 and not retrying:
                 logger.info("download_activity got 401 Unauthorized, refreshing auth...")
-                self._refresh_auth()
+                self._refresh_auth(failed_auth_header)
                 return await self.download_activity(
                     activity_id, file_type=file_type, retrying=True
                 )
@@ -265,7 +300,7 @@ class Garmin:
         except Exception as err:
             if not retrying:
                 try:
-                    self._refresh_auth()
+                    self._refresh_auth(failed_auth_header)
                     return await self.download_activity(
                         activity_id, file_type=file_type, retrying=True
                     )
@@ -502,6 +537,7 @@ async def download_new_activities(
     file_type,
     email=None,
     password=None,
+    tokenstore_path=None,
 ):
     client = Garmin(
         secret_string=secret_string,
@@ -509,6 +545,7 @@ async def download_new_activities(
         is_only_running=is_only_running,
         email=email,
         password=password,
+        tokenstore_path=tokenstore_path,
     )
     # because I don't find a para for after time, so I use garmin-id as filename
     # to find new run to generate
@@ -547,6 +584,10 @@ async def download_new_activities(
 
 
 if __name__ == "__main__":
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+    )
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "secret_string",
@@ -563,6 +604,11 @@ if __name__ == "__main__":
         "--password",
         default=os.environ.get("GARMIN_PASSWORD"),
         help="Garmin account password",
+    )
+    parser.add_argument(
+        "--tokenstore",
+        default=os.environ.get("GARMIN_TOKENSTORE"),
+        help="Path to persistent tokenstore JSON file",
     )
     parser.add_argument(
         "--is-cn",
@@ -600,8 +646,8 @@ if __name__ == "__main__":
     file_type = options.download_file_type
     is_only_running = options.only_run
 
-    if secret_string is None and not (email and password):
-        print("Missing secret_string or credentials (GARMIN_EMAIL, GARMIN_PASSWORD)")
+    if not secret_string and not options.tokenstore and not (email and password):
+        print("Missing secret_string, tokenstore, or credentials (GARMIN_EMAIL, GARMIN_PASSWORD)")
         sys.exit(1)
 
     folder = FOLDER_DICT.get(file_type, "gpx")
@@ -629,6 +675,7 @@ if __name__ == "__main__":
             file_type,
             email=email,
             password=password,
+            tokenstore_path=options.tokenstore,
         )
     )
     loop.run_until_complete(future)
